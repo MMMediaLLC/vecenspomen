@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from 'crypto';
 import admin from 'firebase-admin';
+import { getContactEmail } from './_lib/admin.js';
 
 export const config = {
   api: { bodyParser: false },
@@ -106,7 +107,20 @@ export default async function handler(req, res) {
     const customData = payload?.meta?.custom_data ?? {};
     const orderId    = payload?.data?.id ?? null;
     const postId     = customData.postId ?? null;
-    const pkg        = customData.packageType ?? null;
+    const requestedPkg = customData.packageType ?? null;
+
+    // Пакетот се одредува од производот што навистина е платен,
+    // а не од custom_data (тоа го праќа прелистувачот и може да се измени).
+    const item        = payload?.data?.attributes?.first_order_item ?? {};
+    const featuredVariant = process.env.LEMON_ISTAKNAT_VARIANT_ID;
+    const itemNames   = `${item.product_name ?? ''} ${item.variant_name ?? ''}`.toLowerCase();
+    const paidFeatured = featuredVariant
+      ? String(item.variant_id) === String(featuredVariant)
+      : /истакнат|istaknat|featured/.test(itemNames);
+    const pkg = paidFeatured ? 'Истакнат' : 'Основен';
+    if (requestedPkg && requestedPkg !== pkg) {
+      console.warn('[Webhook] Package mismatch', { requestedPkg, paid: pkg, variant: item.variant_id, itemNames });
+    }
 
     console.log(`[Webhook] Processing event: ${eventName}`, { orderId, postId, pkg });
     
@@ -142,6 +156,7 @@ export default async function handler(req, res) {
 
       const now    = admin.firestore.FieldValue.serverTimestamp();
       const update = {
+        package:       pkg,
         paymentStatus: 'paid',
         status:        'Чека одобрување',
         orderId,
@@ -149,7 +164,9 @@ export default async function handler(req, res) {
         updatedAt:     now,
       };
 
-      if (pkg === 'Истакнат') {
+      if (pkg !== 'Истакнат') {
+        update.isFeatured = false;
+      } else {
         const featuredUntilMs  = Date.now() + 14 * 24 * 60 * 60 * 1000;
         update.isFeatured      = true;
         update.featuredUntil   = admin.firestore.Timestamp.fromMillis(featuredUntilMs);
@@ -160,7 +177,7 @@ export default async function handler(req, res) {
 
       // Send confirmation email to user + admin notification
       try {
-        const postData = existing;
+        const postData = { ...existing, email: await getContactEmail(db, postId, existing) };
         const appUrl = (process.env.VITE_APP_URL || 'https://vecenspomen.mk').replace(/\/$/, '');
         await fetch(`${appUrl}/api/send-email`, {
           method: 'POST',

@@ -1,6 +1,8 @@
 // api/send-email.js
 // Serverless function за испраќање email нотификации преку Resend
 
+import { getDb, isAdminRequest, getContactEmail, escapeHtml } from './_lib/admin.js';
+
 const FROM_EMAIL = process.env.RESEND_FROM_EMAIL || 'Вечен Спомен <noreply@vecenspomen.mk>';
 
 async function sendViaResend(to, subject, html) {
@@ -201,22 +203,47 @@ function emailReminder(post, reminderType, appUrl) {
 }
 
 // ─── Handler ─────────────────────────────────────────────────────────────────
+//
+// Кој што смее да праќа:
+//  - внатрешни повици (webhook, cron) со x-internal-secret: сите типови
+//  - најавен администратор (Firebase ID token): approved / rejected
+//  - јавен повик од формуларот: само new_submission, и тоа само до админот
+// Адресата на примачот секогаш се чита од базата, никогаш од телото на барањето.
+
+const PUBLIC_TYPES = new Set(['new_submission']);
+const ADMIN_TYPES = new Set(['approved', 'rejected']);
+
+function safePost(post) {
+  const out = {};
+  for (const [k, v] of Object.entries(post || {})) {
+    out[k] = typeof v === 'string' ? escapeHtml(v).slice(0, 2000) : v;
+  }
+  return out;
+}
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method Not Allowed' });
   }
 
-  // Заштита: bara internal secret header или same-origin browser повик
   const appUrl = (process.env.VITE_APP_URL || 'https://vecenspomen.mk').replace(/\/$/, '');
   const internalSecret = process.env.INTERNAL_API_SECRET;
   const providedSecret = req.headers['x-internal-secret'] || '';
-  const origin = req.headers['origin'] || '';
-  const isSameOrigin = origin === appUrl || origin.includes('localhost');
-  const hasSecret = internalSecret && providedSecret === internalSecret;
+  const hasSecret = Boolean(internalSecret) && providedSecret === internalSecret;
 
-  if (!isSameOrigin && !hasSecret) {
-    return res.status(403).json({ error: 'Forbidden' });
+  const { type, post } = req.body || {};
+  if (!type || !post) {
+    return res.status(400).json({ error: 'Missing type or post' });
+  }
+
+  if (!hasSecret) {
+    if (ADMIN_TYPES.has(type)) {
+      if (!(await isAdminRequest(req))) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
+    } else if (!PUBLIC_TYPES.has(type)) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
   }
 
   if (!process.env.RESEND_API_KEY) {
@@ -224,11 +251,16 @@ export default async function handler(req, res) {
     return res.status(200).json({ sent: false, reason: 'not_configured' });
   }
 
-  const { type, post } = req.body;
   const adminEmail = process.env.ADMIN_EMAIL;
+  const p = safePost(post);
 
-  if (!type || !post) {
-    return res.status(400).json({ error: 'Missing type or post' });
+  // За пораките до семејството, адресата се зема од базата
+  async function familyEmail() {
+    if (!post.id) return null;
+    const db = getDb();
+    if (!db) return null;
+    const snap = await db.collection('posts').doc(String(post.id)).get();
+    return getContactEmail(db, String(post.id), snap.exists ? snap.data() : null);
   }
 
   try {
@@ -236,55 +268,38 @@ export default async function handler(req, res) {
       case 'payment_confirmed': {
         // Само до админ - Lemon Squeezy веќе праќа потврда за плаќање до корисникот
         if (adminEmail) {
-          await sendViaResend(
-            adminEmail,
-            `Нова објава чека одобрување - ${post.fullName}`,
-            emailAdminNewPost(post, appUrl)
-          );
+          await sendViaResend(adminEmail, `Нова објава чека одобрување - ${post.fullName}`, emailAdminNewPost(p, appUrl));
         }
         break;
       }
 
       case 'new_submission': {
         if (adminEmail) {
-          await sendViaResend(
-            adminEmail,
-            `Нова пријава — ${post.fullName}`,
-            emailAdminNewPost(post, appUrl)
-          );
+          await sendViaResend(adminEmail, `Нова пријава - ${String(post.fullName || '').slice(0, 120)}`, emailAdminNewPost(p, appUrl));
         }
         break;
       }
 
       case 'approved': {
-        if (post.email) {
-          await sendViaResend(
-            post.email,
-            'Вечен Спомен - Вашата меморијална објава е одобрена',
-            emailApproved(post, appUrl)
-          );
+        const to = await familyEmail();
+        if (to) {
+          await sendViaResend(to, 'Вечен Спомен - Вашата меморијална објава е одобрена', emailApproved(p, appUrl));
         }
         break;
       }
 
       case 'rejected': {
-        if (post.email) {
-          await sendViaResend(
-            post.email,
-            'Вечен Спомен - Известување за вашата меморијална објава',
-            emailRejected(post)
-          );
+        const to = await familyEmail();
+        if (to) {
+          await sendViaResend(to, 'Вечен Спомен - Известување за вашата меморијална објава', emailRejected(p));
         }
         break;
       }
 
       case 'reminder': {
+        // Само преку cron (внатрешна тајна); адресата ја праќа cron-от од базата
         if (post.email && post.reminderType) {
-          await sendViaResend(
-            post.email,
-            `Вечен Спомен - Потсетник за ${post.fullName}`,
-            emailReminder(post, post.reminderType, appUrl)
-          );
+          await sendViaResend(post.email, `Вечен Спомен - Потсетник за ${post.fullName}`, emailReminder(p, post.reminderType, appUrl));
         }
         break;
       }
@@ -296,6 +311,6 @@ export default async function handler(req, res) {
     return res.status(200).json({ sent: true });
   } catch (err) {
     console.error('[Email] Failed to send:', err.message);
-    return res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: 'Email failed' });
   }
 }

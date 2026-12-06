@@ -1,9 +1,39 @@
 // api/refine-text.js
 // Server-side Gemini AI text refinement - API key never exposed to browser
 
+// Едноставно ограничување по IP (по инстанца на функцијата):
+// најмногу 10 барања на час, за да не се злоупотребува Gemini клучот.
+const WINDOW_MS = 60 * 60 * 1000;
+const MAX_PER_WINDOW = 10;
+const hits = new Map();
+
+function rateLimited(ip) {
+  const now = Date.now();
+  const list = (hits.get(ip) || []).filter(t => now - t < WINDOW_MS);
+  if (list.length >= MAX_PER_WINDOW) {
+    hits.set(ip, list);
+    return true;
+  }
+  list.push(now);
+  hits.set(ip, list);
+  if (hits.size > 5000) hits.clear();
+  return false;
+}
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method Not Allowed' });
+  }
+
+  const appUrl = (process.env.VITE_APP_URL || 'https://vecenspomen.mk').replace(/\/$/, '');
+  const origin = req.headers['origin'] || '';
+  if (origin && origin !== appUrl && !origin.startsWith('http://localhost')) {
+    return res.status(403).json({ error: 'Forbidden' });
+  }
+
+  const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || 'unknown';
+  if (rateLimited(ip)) {
+    return res.status(429).json({ error: 'Премногу барања. Обидете се повторно подоцна.' });
   }
 
   const apiKey = process.env.GEMINI_API_KEY;
@@ -14,6 +44,9 @@ export default async function handler(req, res) {
   const { mainText, fullName, type } = req.body || {};
   if (!mainText?.trim()) {
     return res.status(400).json({ error: 'Нема текст за обработка.' });
+  }
+  if (mainText.length > 3000 || String(fullName || '').length > 200) {
+    return res.status(400).json({ error: 'Текстот е предолг.' });
   }
 
   const isShort = mainText.trim().split(/\s+/).length < 15;
