@@ -1,9 +1,22 @@
-import { collection, doc, getDocs, getDoc, updateDoc, deleteDoc, serverTimestamp, addDoc, query, where } from 'firebase/firestore';
+import { collection, doc, getDocs, getDoc, updateDoc, deleteDoc, serverTimestamp, addDoc, setDoc, query, where } from 'firebase/firestore';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { db, storage } from './firebase';
 import { MemorialPost, PostStatus } from '../types';
 
 const postsCollection = collection(db, 'posts');
+
+// Е-поштата на семејството не се чува во јавната објава,
+// туку во contacts/{postId}, која може да ја чита само администратор.
+const contactRef = (postId: string) => doc(db, 'contacts', postId);
+
+export const getContactEmail = async (postId: string): Promise<string | undefined> => {
+  try {
+    const snap = await getDoc(contactRef(postId));
+    return snap.exists() ? (snap.data().email as string) : undefined;
+  } catch {
+    return undefined;
+  }
+};
 
 const normalizeDocs = (docs: any[]): MemorialPost[] =>
   docs.map(d => {
@@ -33,8 +46,9 @@ export const getPosts = async (): Promise<MemorialPost[]> => {
 };
 
 export const addPost = async (post: MemorialPost): Promise<string> => {
+  const { email, ...publicPost } = post as any;
   const enrichedPost: any = {
-    ...post,
+    ...publicPost,
     status: 'pending_payment',
     paymentStatus: 'unpaid',
     isFeatured: post.package === 'Истакнат' ? true : (post.isFeatured ?? false),
@@ -44,6 +58,13 @@ export const addPost = async (post: MemorialPost): Promise<string> => {
 
   try {
     const docRef = await addDoc(postsCollection, enrichedPost);
+    if (email) {
+      try {
+        await setDoc(contactRef(docRef.id), { email, createdAt: serverTimestamp() });
+      } catch (contactErr) {
+        console.error('Contact save failed:', contactErr);
+      }
+    }
     return docRef.id;
   } catch (err) {
     console.error('Firestore save failed:', err);
@@ -102,8 +123,12 @@ export const updatePost = async (id: string, data: Partial<MemorialPost>): Promi
 
 export const updateMemorialPost = async (id: string, data: Partial<MemorialPost>, adminEmail?: string | null): Promise<void> => {
   const docRef = doc(postsCollection, id);
+  const { email, ...publicData } = data as any;
+  if (email) {
+    await setDoc(contactRef(id), { email, updatedAt: serverTimestamp() }, { merge: true });
+  }
   await updateDoc(docRef, {
-    ...data,
+    ...publicData,
     updatedAt: serverTimestamp(),
     lastEditedBy: adminEmail || 'Admin',
   });

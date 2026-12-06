@@ -88,7 +88,11 @@ export default async function handler(req, res) {
 
     for (const docSnap of snapshot.docs) {
       const post = { id: docSnap.id, ...docSnap.data() };
-      if (!post.dateOfDeath || !post.email) continue;
+      if (!post.dateOfDeath) continue;
+      // Е-поштата е во заштитената колекција contacts (или во старото поле)
+      const contactSnap = await db.collection('contacts').doc(post.id).get();
+      const email = (contactSnap.exists && contactSnap.data().email) || post.email;
+      if (!email) continue;
 
       // Веќе пратени потсетници
       const remindersSent = post.remindersSent || [];
@@ -108,7 +112,7 @@ export default async function handler(req, res) {
             id: post.id,
             slug: post.slug,
             fullName: post.fullName,
-            email: post.email,
+            email,
             dateOfDeath: post.dateOfDeath,
           }, check.type);
 

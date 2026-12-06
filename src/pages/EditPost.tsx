@@ -1,8 +1,8 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { MemorialPost } from '../types';
 import { SubmitPost } from './SubmitPost';
-import { updateMemorialPost } from '../lib/posts';
+import { updateMemorialPost, getContactEmail } from '../lib/posts';
 import { auth } from '../lib/firebase';
 
 interface EditPostProps {
@@ -14,6 +14,16 @@ export const EditPost: React.FC<EditPostProps> = ({ posts }) => {
   const navigate = useNavigate();
   
   const postToEdit = posts.find((p) => p.id === id);
+  const [contactEmail, setContactEmail] = useState<string | undefined>();
+  const [contactLoaded, setContactLoaded] = useState(false);
+
+  useEffect(() => {
+    if (!id) return;
+    getContactEmail(id).then((e) => {
+      setContactEmail(e);
+      setContactLoaded(true);
+    });
+  }, [id]);
 
   if (!postToEdit) {
     return (
@@ -38,5 +48,10 @@ export const EditPost: React.FC<EditPostProps> = ({ posts }) => {
     }
   };
 
-  return <SubmitPost initialPost={postToEdit} isEditMode={true} onComplete={handleComplete} />;
+  if (!contactLoaded) {
+    return <div className="min-h-[60vh] flex items-center justify-center text-stone-400">Се вчитува...</div>;
+  }
+
+  const initialPost = { ...postToEdit, email: contactEmail || postToEdit.email };
+  return <SubmitPost initialPost={initialPost} isEditMode={true} onComplete={handleComplete} />;
 };

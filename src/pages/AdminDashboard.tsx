@@ -11,7 +11,7 @@ import { useNavigate } from 'react-router-dom';
 import { auth } from '../lib/firebase';
 import { signInWithEmailAndPassword, onAuthStateChanged, signOut, User } from 'firebase/auth';
 import { sendStatusEmail } from '../lib/email';
-import { uploadOgImage } from '../lib/posts';
+import { uploadOgImage, getContactEmail } from '../lib/posts';
 
 interface AdminDashboardProps {
   posts: MemorialPost[];
@@ -36,6 +36,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [activeTab, setActiveTab] = useState<AdminTab>('На чекање');
   const [postToDelete, setPostToDelete] = useState<MemorialPost | null>(null);
   const [selectedPost, setSelectedPost] = useState<MemorialPost | null>(null);
+  const [selectedEmail, setSelectedEmail] = useState<string | undefined>();
+
+  useEffect(() => {
+    setSelectedEmail(undefined);
+    if (selectedPost?.id) {
+      getContactEmail(selectedPost.id).then(setSelectedEmail);
+    }
+  }, [selectedPost?.id]);
   const [previewPhoto, setPreviewPhoto] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [ogGeneratingPost, setOgGeneratingPost] = useState<MemorialPost | null>(null);
@@ -731,7 +739,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </div>
                         <div>
                           <p className="text-[8px] font-black text-stone-300 uppercase tracking-widest mb-1">Е-пошта</p>
-                          <p className="text-stone-600 truncate">{selectedPost.email}</p>
+                          <p className="text-stone-600 truncate">{selectedEmail || selectedPost.email}</p>
                         </div>
                         <div>
                           <p className="text-[8px] font-black text-stone-300 uppercase tracking-widest mb-1">Телефон за контакт</p>

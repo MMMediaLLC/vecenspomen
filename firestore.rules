@@ -1,0 +1,40 @@
+rules_version = '2';
+// Копија од правилата за Firestore. Се објавуваат рачно во Firebase конзолата
+// (Firestore → Rules), или со `firebase deploy --only firestore:rules`.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAdmin() {
+      return request.auth != null && request.auth.uid in ['CuX5KU0pSFgUWX8i14I6YyLEoIu1'];
+    }
+
+    match /posts/{postId} {
+      allow read: if true;
+
+      allow create: if request.resource.data.status == 'pending_payment'
+        && request.resource.data.paymentStatus == 'unpaid'
+        && !request.resource.data.keys().hasAny(['orderId', 'paidAt', 'featuredUntil'])
+        && request.resource.data.keys().hasAll(['fullName', 'type', 'photoUrl', 'createdAt']);
+
+      // Гостин може само да додаде ЕДНА нова порака, со статус pending
+      allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['guestbookEntries'])
+        && request.resource.data.guestbookEntries.size()
+             == resource.data.get('guestbookEntries', []).size() + 1
+        && request.resource.data.guestbookEntries.hasAll(resource.data.get('guestbookEntries', []))
+        && request.resource.data.guestbookEntries[request.resource.data.guestbookEntries.size() - 1].status == 'pending';
+
+      allow update, delete: if isAdmin();
+    }
+
+    // Контакт е-пошта на семејствата: ја чита само администраторот
+    match /contacts/{postId} {
+      allow read, update, delete: if isAdmin();
+      allow create: if isAdmin() || (
+        request.resource.data.keys().hasOnly(['email', 'createdAt'])
+        && request.resource.data.email is string
+        && request.resource.data.email.size() <= 200
+        && get(/databases/$(database)/documents/posts/$(postId)).data.status == 'pending_payment'
+      );
+    }
+  }
+}
