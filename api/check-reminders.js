@@ -131,7 +131,77 @@ export default async function handler(req, res) {
       }
     }
 
-    return res.status(200).json({ processed: snapshot.size, sent: results.filter(r => r.sent).length, results });
+    // ─── Потсетници од помени ───────────────────────────────────────────────
+    // За починати без тажна вест кај нас (на пр. пред да постои сајтот):
+    // од типот и датумот на објавениот помен се пресметува следниот помен.
+    //   7 дена   → потсетник за 40 дена
+    //   40 дена  → потсетник за 6 месеци
+    //   6 месеци → потсетник за 1 година
+    //   1 година → потсетник за 2 години
+    // Секогаш 7 дена пред следниот помен.
+    const norm = (s) => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const withTaznaVest = new Set(snapshot.docs.map(d => norm(d.data().fullName)));
+
+    const NEXT_FROM_POMEN = {
+      '7 дена':   { type: '40_days',  days: 26 },   // смрт ≈ помен - 7;   40-ти ден ≈ помен + 33
+      '40 дена':  { type: '6_months', days: 133 },  // смрт ≈ помен - 40;  6 месеци ≈ помен + 140
+      '6 месеци': { type: '1_year',   days: 178 },  // смрт ≈ помен - 180; 1 година ≈ помен + 185
+      '1 година': { type: '2_years',  days: 358 },  // 2 години ≈ помен + 365
+    };
+
+    const pomenSnap = await db.collection('posts')
+      .where('type', '==', 'ПОМЕН')
+      .where('status', '==', 'Објавено')
+      .get();
+
+    // Најнов помен по лице: потсетник се праќа само од последниот објавен помен
+    const latestPomen = new Map();
+    for (const d of pomenSnap.docs) {
+      const data = d.data();
+      if (!data.pomenDate) continue;
+      const key = norm(data.fullName);
+      const prev = latestPomen.get(key);
+      if (!prev || String(data.pomenDate) > String(prev.data().pomenDate)) latestPomen.set(key, d);
+    }
+
+    for (const [key, docSnap] of latestPomen) {
+      // Ако има тажна вест за истото лице, потсетниците веќе одат од неа
+      if (withTaznaVest.has(key)) continue;
+
+      const post = { id: docSnap.id, ...docSnap.data() };
+      const next = NEXT_FROM_POMEN[post.pomenSubtype];
+      if (!next) continue;
+
+      const remindersSent = post.remindersSent || [];
+      if (remindersSent.includes(next.type)) continue;
+      if (!isDue(addDays(post.pomenDate, next.days))) continue;
+
+      const contactSnap = await db.collection('contacts').doc(post.id).get();
+      const email = (contactSnap.exists && contactSnap.data().email) || post.email;
+      if (!email) continue;
+
+      try {
+        await sendReminderEmail({
+          id: post.id,
+          slug: post.slug,
+          fullName: post.fullName,
+          email,
+        }, next.type);
+
+        await docSnap.ref.update({
+          remindersSent: admin.firestore.FieldValue.arrayUnion(next.type),
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+
+        results.push({ postId: post.id, fullName: post.fullName, reminderType: next.type, source: 'pomen', sent: true });
+        console.log(`[Reminders] Sent ${next.type} (from pomen) for ${post.fullName} (${post.id})`);
+      } catch (err) {
+        console.error(`[Reminders] Failed (pomen) for ${post.id} ${next.type}:`, err.message);
+        results.push({ postId: post.id, reminderType: next.type, source: 'pomen', sent: false, error: err.message });
+      }
+    }
+
+    return res.status(200).json({ processed: snapshot.size + pomenSnap.size, sent: results.filter(r => r.sent).length, results });
   } catch (err) {
     console.error('[Reminders] Error:', err.message);
     return res.status(500).json({ error: err.message });
