@@ -34,8 +34,9 @@ export const SubmitPost: React.FC<SubmitPostProps> = ({ onComplete, initialPost,
 
     return {
       ...(initialPost || {}),
-      status: 'Во проверка',
-      createdAt: new Date().toISOString(),
+      // При измена се задржуваат оригиналниот статус и датум
+      status: initialPost?.status ?? 'Во проверка',
+      createdAt: initialPost?.createdAt ?? new Date().toISOString(),
       photoUrl: photoUrl || initialPost?.photoUrl || DEFAULT_PHOTO,
       guestbookEnabled: true,
       ...(type ? { type } : {}),
@@ -167,7 +168,9 @@ export const SubmitPost: React.FC<SubmitPostProps> = ({ onComplete, initialPost,
         ...post,
         id: tempId,
         slug: tempSlug,
-        guestbookEnabled: post.package === 'Истакнат',
+        guestbookEnabled: isEditMode && typeof initialPost?.guestbookEnabled === 'boolean'
+          ? initialPost.guestbookEnabled
+          : post.package === 'Истакнат',
       } as MemorialPost;
 
       const savedId = await onComplete(finalPost);
