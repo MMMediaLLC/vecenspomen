@@ -1,0 +1,30 @@
+rules_version = '2';
+// Копија од правилата за Storage (Firebase → Storage → Rules).
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isAdmin() {
+      return request.auth != null && request.auth.uid in ['CuX5KU0pSFgUWX8i14I6YyLEoIu1'];
+    }
+
+    match /{allPaths=**} {
+      allow read: if true;
+    }
+
+    // Слики од објави: секој може да качи нова слика,
+    // но постоечка слика не може да се замени.
+    // Бришење: админ, или свежа слика (до 1 час) при сечење во формата.
+    match /posts/{filename} {
+      allow create: if request.resource.size <= 10 * 1024 * 1024
+                    && request.resource.contentType.matches('image/.*');
+      allow update: if isAdmin();
+      allow delete: if isAdmin()
+                    || resource.timeCreated > request.time - duration.value(1, 'h');
+    }
+
+    // OG сликите ги генерира само админ панелот
+    match /og-images/{filename} {
+      allow write: if isAdmin();
+    }
+  }
+}
